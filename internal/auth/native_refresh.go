@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
 	"errors"
 	"net/http"
 	"time"
@@ -22,7 +23,7 @@ func (s *Server) commitRefreshTx(ctx context.Context, tx persistence.RefreshTran
 	return tx.Commit(ctx)
 }
 
-func (s *Server) nativeRefreshToken(w http.ResponseWriter, r *http.Request, client issuer.ClientType, raw string, digest [32]byte) {
+func (s *Server) nativeRefreshToken(w http.ResponseWriter, r *http.Request, client issuer.ClientType, raw string, digest [32]byte, attempt *grantRecoveryAttempt) {
 	op, err := s.refresh.StartRefresh(r.Context())
 	if err != nil {
 		s.oauthError(w, http.StatusServiceUnavailable)
@@ -95,6 +96,10 @@ func (s *Server) nativeRefreshToken(w http.ResponseWriter, r *http.Request, clie
 		return
 	}
 
+	if attempt != nil && !s.checkRecoveryRefresh(w, op.Context(), tx, client, digest, *attempt) {
+		return
+	}
+
 	ctx := issuer.InRefreshTransaction(op.Context(), tx, client, raw)
 	request, err := s.nativeIssuer.NewAccessRequest(ctx, r, &fosite.DefaultSession{})
 	if err != nil {
@@ -154,6 +159,12 @@ func (s *Server) nativeRefreshToken(w http.ResponseWriter, r *http.Request, clie
 		}
 		return
 	}
+	if attempt != nil {
+		if err = storeRecoverableResult(op.Context(), tx, owner.GrantID, *attempt, request, response); err != nil {
+			s.recoveryPersistenceError(w, err)
+			return
+		}
+	}
 	if err = s.commitRefreshTx(op.Context(), tx); err != nil {
 		markDiagnostic(r, "uncertain", "commit_unconfirmed")
 		s.oauthError(w, http.StatusServiceUnavailable)
@@ -183,4 +194,41 @@ func (s *Server) confirmRefreshRevocation(grantID string) (bool, error) {
 		return false, err
 	}
 	return revoked, nil
+}
+
+// checkRecoveryRefresh admits a supporting refresh only with the enrolled
+// secret. Submitting an old credential without the matching grant secret still
+// falls through to Fosite for full credential verification and strict replay.
+func (s *Server) checkRecoveryRefresh(w http.ResponseWriter, ctx context.Context, tx persistence.RefreshTransaction, client issuer.ClientType, digest [32]byte, attempt grantRecoveryAttempt) bool {
+	credential, err := tx.LoadRefreshCredential(ctx, digest)
+	if err != nil {
+		s.recoveryPersistenceError(w, err)
+		return false
+	}
+	if !credential.Active || credential.ClientType != string(client) {
+		s.oauthError(w, http.StatusUnauthorized)
+		return false
+	}
+	recovery, err := tx.LockLoginGrantRecovery(ctx, credential.GrantID)
+	if err != nil {
+		s.recoveryPersistenceError(w, err)
+		return false
+	}
+	ownsGrant := hmac.Equal(recovery.SecretDigest, attempt.secretDigest[:])
+	if credential.Consumed {
+		if !ownsGrant {
+			return true
+		}
+		if recoveryAttemptMatches(recovery, attempt) {
+			recoveryRequired(w)
+		} else {
+			s.oauthError(w, http.StatusUnauthorized)
+		}
+		return false
+	}
+	if len(recovery.SecretDigest) != 0 && !ownsGrant {
+		s.oauthError(w, http.StatusUnauthorized)
+		return false
+	}
+	return true
 }

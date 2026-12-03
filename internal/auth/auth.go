@@ -617,6 +617,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/callback", s.callback)
 	mux.HandleFunc("GET /oauth/authorize", s.authorize)
 	mux.HandleFunc("POST /oauth/authorize", s.confirmAuthorization)
+	mux.HandleFunc("GET /oauth/token", s.nativeRecoveryCapability)
 	mux.HandleFunc("POST /oauth/token", s.token)
 	mux.HandleFunc("POST /auth/logout", s.logout)
 	mux.HandleFunc("POST /auth/revoke", s.revokeOwner)

@@ -20,7 +20,7 @@ func (s *Server) commitAuthorizationTx(ctx context.Context, tx persistence.Autho
 	return tx.Commit(ctx)
 }
 
-func (s *Server) nativeAuthorizationCodeToken(w http.ResponseWriter, r *http.Request, client issuer.ClientType, raw string, digest [32]byte) {
+func (s *Server) nativeAuthorizationCodeToken(w http.ResponseWriter, r *http.Request, client issuer.ClientType, raw string, digest [32]byte, attempt *grantRecoveryAttempt) {
 	op, err := s.authorization.StartAuthorization(r.Context())
 	if err != nil {
 		s.oauthError(w, http.StatusServiceUnavailable)
@@ -33,7 +33,7 @@ func (s *Server) nativeAuthorizationCodeToken(w http.ResponseWriter, r *http.Req
 		s.oauthError(w, http.StatusServiceUnavailable)
 		return
 	}
-	owner, err := lookupTx.AuthorizationCodeOwner(op.Context(), digest)
+	owner, err := lookupTx.AuthorizationCodeOwner(op.Context(), digest, attempt != nil)
 	if errors.Is(err, persistence.ErrInvalidCredential) {
 		_ = lookupTx.Rollback(op.Context())
 		s.oauthError(w, http.StatusUnauthorized)
@@ -80,6 +80,24 @@ func (s *Server) nativeAuthorizationCodeToken(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if attempt != nil {
+		recovery, err := tx.LockLoginGrantRecovery(op.Context(), owner.GrantID)
+		switch {
+		case err == nil:
+			// The grant identifies a committed redemption even if the
+			// authorization code's normal redemption lifetime has elapsed.
+			if recovery.ClientType == string(client) && recoveryAttemptMatches(recovery, *attempt) {
+				recoveryRequired(w)
+			} else {
+				s.oauthError(w, http.StatusUnauthorized)
+			}
+			return
+		case !errors.Is(err, persistence.ErrInvalidCredential):
+			s.recoveryPersistenceError(w, err)
+			return
+		}
+	}
+
 	activeGrants, err := tx.CountActiveLoginGrants(op.Context(), owner.AccountID, account.Generation)
 	if err != nil {
 		s.oauthError(w, http.StatusServiceUnavailable)
@@ -118,6 +136,12 @@ func (s *Server) nativeAuthorizationCodeToken(w http.ResponseWriter, r *http.Req
 			s.oauthError(w, http.StatusUnauthorized)
 		}
 		return
+	}
+	if attempt != nil {
+		if err = storeRecoverableResult(op.Context(), tx, owner.GrantID, *attempt, accessRequest, response); err != nil {
+			s.recoveryPersistenceError(w, err)
+			return
+		}
 	}
 	if err = s.commitAuthorizationTx(op.Context(), tx); err != nil {
 		markDiagnostic(r, "uncertain", "commit_unconfirmed")

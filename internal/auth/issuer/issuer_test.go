@@ -157,7 +157,7 @@ type authorizationRepository struct {
 	consumed     bool
 }
 
-func (r *authorizationRepository) AuthorizationCodeOwner(context.Context, [32]byte) (persistence.AuthorizationCodeOwner, error) {
+func (r *authorizationRepository) AuthorizationCodeOwner(context.Context, [32]byte, bool) (persistence.AuthorizationCodeOwner, error) {
 	return persistence.AuthorizationCodeOwner{}, nil
 }
 func (r *authorizationRepository) SubjectForAccount(context.Context, string) (string, error) {
@@ -204,6 +204,13 @@ func (r *authorizationRepository) CurrentRefreshGeneration(context.Context, stri
 }
 func (r *authorizationRepository) StoreRefreshGeneration(context.Context, [32]byte, string, int64) error {
 	return nil
+}
+
+func (r *authorizationRepository) LockLoginGrantRecovery(context.Context, string) (persistence.LoginGrantRecovery, error) {
+	panic("Fosite does not read recovery state")
+}
+func (r *authorizationRepository) StoreLoginGrantRecovery(context.Context, string, persistence.LoginGrantRecovery) error {
+	panic("Fosite does not write recovery state")
 }
 
 func TestFositeAuthorizationCodeReadsAndConsumptionUseTypedRepositories(t *testing.T) {

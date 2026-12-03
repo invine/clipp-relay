@@ -10,12 +10,16 @@ import (
 	"sync"
 	"time"
 
+	"clipp-relay/internal/persistence"
+
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	oauth2 "github.com/ory/fosite/handler/oauth2"
 )
 
 type Redirects map[ClientType]string
+
+const accessTokenLifespan = 15 * time.Minute
 
 // Issuer holds Fosite behind the private auth boundary. Its composition exposes
 // only authorization_code and refresh_token grants, public clients, and S256.
@@ -37,7 +41,7 @@ func NewProvider(secret []byte, redirects Redirects, storage *Storage) *Issuer {
 		GlobalSecret:                   append([]byte(nil), secret...),
 		TokenEntropy:                   32,
 		AuthorizeCodeLifespan:          5 * time.Minute,
-		AccessTokenLifespan:            15 * time.Minute,
+		AccessTokenLifespan:            accessTokenLifespan,
 		RefreshTokenLifespan:           180 * 24 * time.Hour,
 		RefreshTokenScopes:             []string{},
 		OmitRedirectScopeParam:         true,
@@ -126,6 +130,25 @@ func (i *Issuer) NewAccessRequest(ctx context.Context, r *http.Request, session 
 
 func (i *Issuer) NewAccessResponse(ctx context.Context, req fosite.AccessRequester) (fosite.AccessResponder, error) {
 	return i.provider.NewAccessResponse(ctx, req)
+}
+
+// IssueRecoveryAccess uses the normal native access strategy without rotating
+// the still-current refresh generation. The caller has already verified the
+// interrupted exchange under the account and Login Grant locks.
+func (i *Issuer) IssueRecoveryAccess(ctx context.Context, tx persistence.AuthorizationTransaction, grantID string) (string, time.Time, error) {
+	token, signature, err := i.strategy.GenerateAccessToken(ctx, nil)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	digest, err := LookupDigest(AccessToken, signature)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	expiry := time.Now().UTC().Add(accessTokenLifespan)
+	if err = tx.StoreRelayAccessToken(ctx, digest, grantID, expiry); err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expiry, nil
 }
 
 func (i *Issuer) AuthenticateAccess(ctx context.Context, raw string) (Principal, time.Time, error) {

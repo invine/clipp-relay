@@ -239,7 +239,7 @@ func TestMigrationAndServingAgainstRealPostgres(t *testing.T) {
 	}
 	defer p.Close()
 	// The fixture is intentionally disposable. Reset only this owned test table.
-	if _, e = p.Exec(ctx, "DROP TABLE IF EXISTS public.oauth_issuer_state, public.recovery_runs, public.weekly_relay_usage, public.cleanup_breach_record, public.native_access_tokens, public.native_refresh_generations, public.native_login_grants, public.native_authorization_codes, public.deletion_operations, public.deletion_capacity, public.retained_quota_usage, public.weekly_quota_usage, public.relay_access_tokens, public.refresh_generations, public.login_grants, public.authorization_codes, public.portal_sessions, public.authorization_transactions, public.audit_events, public.accounts, public.quota_plans, public.schema_migrations CASCADE; DROP FUNCTION IF EXISTS public.enforce_assigned_plan_allowance() CASCADE"); e != nil {
+	if _, e = p.Exec(ctx, "DROP TABLE IF EXISTS public.oauth_issuer_state, public.recovery_runs, public.weekly_relay_usage, public.cleanup_breach_record, public.native_access_tokens, public.native_refresh_generations, public.native_login_grants, public.native_authorization_codes, public.deletion_operations, public.deletion_capacity, public.retained_quota_usage, public.weekly_quota_usage, public.relay_access_tokens, public.refresh_generations, public.login_grants, public.authorization_codes, public.portal_sessions, public.authorization_transactions, public.audit_events, public.accounts, public.quota_plans, public.schema_migrations CASCADE; DROP FUNCTION IF EXISTS public.enforce_assigned_plan_allowance(), public.clear_native_login_grant_recovery() CASCADE"); e != nil {
 		t.Fatal(e)
 	}
 	if e = Migrate(ctx, p); e != nil {
@@ -258,7 +258,7 @@ func TestMigrationAndServingAgainstRealPostgres(t *testing.T) {
 	if e = p.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.schema_migrations WHERE revision=16) AND to_regclass('public.oauth_issuer_state') IS NOT NULL`).Scan(&migration16); e != nil || !migration16 {
 		t.Fatalf("recoverable native issuer reset schema missing: %v %v", migration16, e)
 	}
-	if _, e = p.Exec(ctx, "DROP TABLE IF EXISTS public.oauth_issuer_state, public.recovery_runs, public.weekly_relay_usage, public.cleanup_breach_record, public.native_access_tokens, public.native_refresh_generations, public.native_login_grants, public.native_authorization_codes, public.deletion_operations, public.deletion_capacity, public.retained_quota_usage, public.weekly_quota_usage, public.relay_access_tokens, public.refresh_generations, public.login_grants, public.authorization_codes, public.portal_sessions, public.authorization_transactions, public.audit_events, public.accounts, public.quota_plans, public.schema_migrations CASCADE; DROP FUNCTION IF EXISTS public.enforce_assigned_plan_allowance() CASCADE"); e != nil {
+	if _, e = p.Exec(ctx, "DROP TABLE IF EXISTS public.oauth_issuer_state, public.recovery_runs, public.weekly_relay_usage, public.cleanup_breach_record, public.native_access_tokens, public.native_refresh_generations, public.native_login_grants, public.native_authorization_codes, public.deletion_operations, public.deletion_capacity, public.retained_quota_usage, public.weekly_quota_usage, public.relay_access_tokens, public.refresh_generations, public.login_grants, public.authorization_codes, public.portal_sessions, public.authorization_transactions, public.audit_events, public.accounts, public.quota_plans, public.schema_migrations CASCADE; DROP FUNCTION IF EXISTS public.enforce_assigned_plan_allowance(), public.clear_native_login_grant_recovery() CASCADE"); e != nil {
 		t.Fatal(e)
 	}
 	// Original prepaid installs require explicit offline migration. A failed
@@ -309,6 +309,18 @@ INSERT INTO public.audit_events(id,occurred_at,event,account_id) VALUES('3333333
 	if e = p.QueryRow(ctx, `SELECT (SELECT committed_bytes FROM public.retained_quota_usage),(SELECT committed_bytes FROM public.weekly_quota_usage)`).Scan(&retained, &prepaid); e != nil || retained != 65536 || prepaid != 65536 {
 		t.Fatalf("partial cutover: %d %d %v", retained, prepaid, e)
 	}
+	// An initialized revision 16 installation upgrades without invalidating a
+	// usable native credential or replacing its signing-key binding.
+	if e = migrate(ctx, p, migrations[:16]); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.Exec(ctx, `INSERT INTO public.oauth_issuer_state(key_id,reset_completed_at) VALUES(decode(repeat('aa',32),'hex'),clock_timestamp());
+		INSERT INTO public.native_login_grants(id,account_id,credential_generation,client_type,created_at,last_used_at,idle_expires_at,absolute_expires_at)
+		VALUES('66666666-6666-4666-8666-666666666666','11111111-1111-4111-8111-111111111111',7,'android',clock_timestamp(),clock_timestamp(),clock_timestamp()+interval '30 days',clock_timestamp()+interval '180 days');
+		INSERT INTO public.native_refresh_generations(credential_digest,grant_id,generation,issued_at)
+		VALUES(decode(repeat('bb',32),'hex'),'66666666-6666-4666-8666-666666666666',1,clock_timestamp())`); e != nil {
+		t.Fatal(e)
+	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for i := 0; i < 2; i++ {
@@ -347,6 +359,13 @@ INSERT INTO public.audit_events(id,occurred_at,event,account_id) VALUES('3333333
 		t.Fatalf("prepaid table survives: %v %v", obsolete, e)
 	}
 	var preserved bool
+	if e = p.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.oauth_issuer_state WHERE key_id=decode(repeat('aa',32),'hex'))
+		 AND EXISTS (SELECT 1 FROM public.native_login_grants g JOIN public.native_refresh_generations f ON f.grant_id=g.id
+		  WHERE g.id='66666666-6666-4666-8666-666666666666' AND g.terminated_at IS NULL AND g.recovery_secret_digest IS NULL
+		  AND g.current_refresh_generation=f.generation AND f.consumed_at IS NULL AND f.recovery_exchange_id IS NULL
+		  AND f.credential_digest=decode(repeat('bb',32),'hex'))`).Scan(&preserved); e != nil || !preserved {
+		t.Fatalf("additive recovery migration changed the initialized issuer or usable grant: %v, preserved=%v", e, preserved)
+	}
 	if e = p.QueryRow(ctx, `SELECT (SELECT count(*)=0 FROM public.retained_quota_usage) AND EXISTS(SELECT 1 FROM public.accounts WHERE credential_generation=7 AND subject='migration-owner') AND EXISTS(SELECT 1 FROM public.audit_events WHERE id='33333333-3333-4333-8333-333333333333')`).Scan(&preserved); e != nil || !preserved {
 		t.Fatalf("reset/preservation: %v %v", preserved, e)
 	}

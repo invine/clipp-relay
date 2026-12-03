@@ -75,7 +75,7 @@ class InstallationPreparationTests(unittest.TestCase):
     def completed_observations(self, artifacts):
         migration = json.loads(pathlib.Path(artifacts["migration_manifest"]).read_text())
         reset = json.loads(pathlib.Path(artifacts["reset_manifest"]).read_text())
-        success_log = [{"event": "service.startup", "outcome": "success", "schema_revision": 16}]
+        success_log = [{"event": "service.startup", "outcome": "success", "schema_revision": 17}]
         bootstrap = self.rendered_bootstrap_job() | {"status": {"succeeded": 1}}
         bootstrap["metadata"]["namespace"] = "relay-portal-test"
         postgres_pod = {"metadata": {"name": "isolated-clipp-relay-postgres-0",

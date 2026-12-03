@@ -267,7 +267,8 @@ def normalized_job_spec(observed: dict, expected: dict) -> dict:
     return actual
 
 
-def job_observation(name: str, observed: dict | None, expected: dict, logs: list[str | dict]) -> str:
+def job_observation(name: str, observed: dict | None, expected: dict, logs: list[str | dict],
+                    schema_revision: int) -> str:
     if observed is None:
         return "missing"
     if not isinstance(observed, dict) or not isinstance(logs, list):
@@ -301,7 +302,7 @@ def job_observation(name: str, observed: dict | None, expected: dict, logs: list
             except json.JSONDecodeError:
                 continue
     complete = any(record.get("event") == "service.startup" and record.get("outcome") == "success" and
-                   record.get("schema_revision") == 16 for record in records)
+                   record.get("schema_revision") == schema_revision for record in records)
     return "completed" if complete else "incomplete"
 
 
@@ -469,14 +470,18 @@ def interpret_observations(path: pathlib.Path, *, release: str, namespace: str, 
         else:
             bootstrap_state = "incomplete"
 
+    expected_deployment = reviewed_release_values(values_path, overlay_path, "migrating").get("deployment", {})
+    schema_revision = expected_deployment.get("expectedSchema") if isinstance(expected_deployment, dict) else None
+    if type(schema_revision) is not int or schema_revision < 1:
+        fail("Reviewed chart values have no valid expected schema revision")
     jobs = observations.get("jobs", {})
     if not isinstance(jobs, dict):
         fail("Application Job observations have an invalid shape")
     return {"release": release_state, "release_run_id": release_run_id,
             "release_initialize": release_initialize, "bootstrap": bootstrap_state,
             "recorded_serving_release": recorded_serving, "extension_id": extension_id,
-            "migration": job_observation("migration", jobs.get("migration"), migration, jobs.get("migration_logs", [])),
-            "reset": job_observation("reset", jobs.get("reset"), reset, jobs.get("reset_logs", []))}
+            "migration": job_observation("migration", jobs.get("migration"), migration, jobs.get("migration_logs", []), schema_revision),
+            "reset": job_observation("reset", jobs.get("reset"), reset, jobs.get("reset_logs", []), schema_revision)}
 
 
 def main() -> None:

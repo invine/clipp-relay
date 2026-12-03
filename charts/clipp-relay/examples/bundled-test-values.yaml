@@ -1,6 +1,6 @@
 deployment:
   phase: stopped
-  expectedSchema: 16
+  expectedSchema: 17
 image:
   repository: registry.example.test/clipp-relay
   digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const ExpectedRevision = 16
+const ExpectedRevision = 17
 
 type migration struct {
 	revision int
@@ -342,7 +342,43 @@ ALTER TABLE public.audit_events DROP CONSTRAINT audit_target_required;
 ALTER TABLE public.audit_events ADD CONSTRAINT audit_target_required CHECK ((event IN ('account_created','account_approved','account_denied','plan_assigned','credential_blocked','grant_cap','refresh_reuse','account_suspended','account_reactivated','account_reviewed','credentials_revoked','owner_credentials_revoked','quota_overridden','account_deleted','pending_expired') AND account_id IS NOT NULL) OR (event IN ('plan_created','plan_archived') AND plan_id IS NOT NULL) OR event='credential_reset');
 ALTER TABLE public.audit_events DROP CONSTRAINT audit_actor_required;
 ALTER TABLE public.audit_events ADD CONSTRAINT audit_actor_required CHECK (event IN ('account_created','credential_blocked','grant_cap','refresh_reuse','owner_credentials_revoked','account_deleted','pending_expired','credential_reset') OR (reason IS NOT NULL AND actor_email IS NOT NULL));
-REVOKE ALL ON public.oauth_issuer_state FROM PUBLIC;`}}
+REVOKE ALL ON public.oauth_issuer_state FROM PUBLIC;`}, {17, `ALTER TABLE public.native_login_grants
+ ADD COLUMN recovery_secret_digest bytea CHECK (octet_length(recovery_secret_digest)=32),
+ ADD COLUMN recovery_exchange_id bytea CHECK (octet_length(recovery_exchange_id)=32),
+ ADD COLUMN recovery_source_digest bytea CHECK (octet_length(recovery_source_digest)=32),
+ ADD COLUMN recovery_proof_digest bytea CHECK (octet_length(recovery_proof_digest)=32),
+ ADD COLUMN recovery_sealed_tokens bytea CHECK (octet_length(recovery_sealed_tokens) BETWEEN 40 AND 768),
+ ADD COLUMN recovery_access_expires_at timestamptz,
+ ADD CONSTRAINT native_login_grants_complete_recovery CHECK (
+  (recovery_source_digest IS NULL AND recovery_proof_digest IS NULL
+   AND recovery_sealed_tokens IS NULL AND recovery_access_expires_at IS NULL)
+  OR (recovery_exchange_id IS NOT NULL AND recovery_secret_digest IS NOT NULL AND recovery_source_digest IS NOT NULL
+   AND recovery_proof_digest IS NOT NULL AND recovery_sealed_tokens IS NOT NULL AND recovery_access_expires_at IS NOT NULL)
+ );
+ALTER TABLE public.native_refresh_generations
+ ADD COLUMN recovery_exchange_id bytea CHECK (octet_length(recovery_exchange_id)=32);
+CREATE UNIQUE INDEX native_refresh_generations_recovery_exchange
+ ON public.native_refresh_generations(recovery_exchange_id) WHERE recovery_exchange_id IS NOT NULL;
+
+CREATE FUNCTION public.clear_native_login_grant_recovery() RETURNS trigger
+LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+ IF NEW.terminated_at IS NOT NULL THEN
+  NEW.recovery_secret_digest := NULL;
+ END IF;
+ NEW.recovery_exchange_id := NULL;
+ NEW.recovery_source_digest := NULL;
+ NEW.recovery_proof_digest := NULL;
+ NEW.recovery_sealed_tokens := NULL;
+ NEW.recovery_access_expires_at := NULL;
+ RETURN NEW;
+END;
+$$;
+CREATE TRIGGER clear_native_login_grant_recovery
+ BEFORE UPDATE OF current_refresh_generation, terminated_at ON public.native_login_grants
+ FOR EACH ROW WHEN (OLD.current_refresh_generation IS DISTINCT FROM NEW.current_refresh_generation
+                    OR OLD.terminated_at IS DISTINCT FROM NEW.terminated_at)
+ EXECUTE FUNCTION public.clear_native_login_grant_recovery();`}}
 
 func checksum(sql string) string {
 	sum := sha256.Sum256([]byte(sql))

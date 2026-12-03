@@ -1122,14 +1122,14 @@ verify_completed_bootstrap() {
 }
 verify_completed_migration() {
 refresh_preparation_observations
-[[ "$(preparation_observation migration)" == completed ]] || die "Preparation did not verify a completed migration Job and revision 16 record."
-say "The migration Job completed and reported schema revision 16."
+[[ "$(preparation_observation migration)" == completed ]] || die "Preparation did not verify a completed migration Job and expected schema revision record."
+say "The migration Job completed and reported the reviewed schema revision."
 }
 
 verify_completed_native_reset() {
   refresh_preparation_observations
-  [[ "$(preparation_observation reset)" == completed ]] || die "Preparation did not verify a completed native OAuth reset Job and revision 16 record."
-  say "The native OAuth reset Job completed and reported schema revision 16."
+  [[ "$(preparation_observation reset)" == completed ]] || die "Preparation did not verify a completed native OAuth reset Job and expected schema revision record."
+  say "The native OAuth reset Job completed and reported the reviewed schema revision."
 }
 
 run_native_reset_job() {

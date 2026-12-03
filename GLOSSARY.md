@@ -72,6 +72,10 @@ _Avoid_: Relay Session, Login Grant
 A renewable authorization issued to one registered Clipp public-client type for one Relay Account. It is not bound to a Device Identity, hardware device, or application installation.
 _Avoid_: Device enrollment, Portal Session, refresh token
 
+**Login Grant Recovery Proof**:
+Evidence that an installation seeking to resume an interrupted refresh holds the recovery secret for that Login Grant. Its authority is limited to that grant and exchange.
+_Avoid_: Device Identity, Relay Access Token
+
 **Relay Access Token**:
 A short-lived opaque bearer credential derived from a Login Grant and accepted only for Relay Discovery and Relay Authentication.
 _Avoid_: Portal Session, Google token, administrator token

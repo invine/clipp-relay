@@ -11,12 +11,13 @@ import (
 
 var _ persistence.AuthorizationTransaction = (*transaction)(nil)
 
-func (t *transaction) AuthorizationCodeOwner(ctx context.Context, digest [32]byte) (persistence.AuthorizationCodeOwner, error) {
+func (t *transaction) AuthorizationCodeOwner(ctx context.Context, digest [32]byte, includeConsumed bool) (persistence.AuthorizationCodeOwner, error) {
 	var owner persistence.AuthorizationCodeOwner
-	err := t.tx.QueryRow(ctx, `SELECT c.account_id::text,a.subject,c.credential_generation
+	err := t.tx.QueryRow(ctx, `SELECT c.account_id::text,a.subject,c.credential_generation,c.grant_id::text
 		FROM public.native_authorization_codes c JOIN public.accounts a ON a.id=c.account_id
-		WHERE c.credential_digest=$1 AND c.consumed_at IS NULL AND c.expires_at>clock_timestamp()`, digest[:]).
-		Scan(&owner.AccountID, &owner.Subject, &owner.Generation)
+		WHERE c.credential_digest=$1 AND ((c.consumed_at IS NULL AND c.expires_at>clock_timestamp())
+		 OR (c.consumed_at IS NOT NULL AND $2))`, digest[:], includeConsumed).
+		Scan(&owner.AccountID, &owner.Subject, &owner.Generation, &owner.GrantID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return persistence.AuthorizationCodeOwner{}, persistence.ErrInvalidCredential
 	}

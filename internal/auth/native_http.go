@@ -65,7 +65,7 @@ func (s *Server) nativeToken(w http.ResponseWriter, r *http.Request) {
 	}
 	markClient(r, string(client))
 	grant := r.PostForm.Get("grant_type")
-	if grant == "refresh_token" {
+	if grant == "refresh_token" || grant == recoveryGrantType {
 		if trace := diagnosticFor(r); trace != nil {
 			trace.event = "oauth.refresh"
 		}
@@ -79,9 +79,16 @@ func (s *Server) nativeToken(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		purpose = issuer.RefreshToken
 		allowed["refresh_token"] = true
+	case recoveryGrantType:
+		allowed[recoveryExchangeField], allowed[recoveryProofField] = true, true
 	default:
 		s.oauthError(w, 400)
 		return
+	}
+	recoverable := grant != recoveryGrantType &&
+		(r.PostForm.Has(recoveryExchangeField) || r.PostForm.Has(recoverySecretField))
+	if recoverable {
+		allowed[recoveryExchangeField], allowed[recoverySecretField] = true, true
 	}
 	for key, values := range r.PostForm {
 		if !allowed[key] || len(values) != 1 {
@@ -95,6 +102,29 @@ func (s *Server) nativeToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var attempt *grantRecoveryAttempt
+	if recoverable || grant == recoveryGrantType {
+		valueField := recoverySecretField
+		if grant == recoveryGrantType {
+			valueField = recoveryProofField
+		}
+		exchange, exchangeOK := recoveryBytes(r.PostForm.Get(recoveryExchangeField))
+		value, valueOK := recoveryBytes(r.PostForm.Get(valueField))
+		if !exchangeOK || !valueOK || r.Header.Get("Authorization") != "" {
+			s.oauthError(w, http.StatusBadRequest)
+			return
+		}
+		if grant == recoveryGrantType {
+			if s.refresh == nil {
+				s.oauthError(w, http.StatusServiceUnavailable)
+				return
+			}
+			s.nativeRecoverGrant(w, r, client, exchange, value)
+			return
+		}
+		prepared := prepareGrantRecovery(r.PostForm, exchange, value)
+		attempt = &prepared
+	}
 	tokenField := "code"
 	if purpose == issuer.RefreshToken {
 		tokenField = "refresh_token"
@@ -106,10 +136,10 @@ func (s *Server) nativeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if purpose == issuer.AuthorizationCode {
-		s.nativeAuthorizationCodeToken(w, r, client, rawToken, digest)
+		s.nativeAuthorizationCodeToken(w, r, client, rawToken, digest, attempt)
 		return
 	}
-	s.nativeRefreshToken(w, r, client, rawToken, digest)
+	s.nativeRefreshToken(w, r, client, rawToken, digest, attempt)
 }
 
 func (s *Server) completeGrantRevocation(grantID string) error {
