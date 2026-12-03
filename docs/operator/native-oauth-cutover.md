@@ -1,11 +1,33 @@
 # Native OAuth cutover and signing-key recovery
 
-Use this procedure only against an explicitly approved installation. The
-authentication modernization requires one-time app reauthorization. It does not
-reset Relay Accounts, administrator approval, Portal Sessions, Quota Plans,
-Recorded Relay Usage, Relay Configurations or Pairing.
+Use these procedures only against an explicitly approved installation.
+
+## Upgrade an initialized revision 16 installation to revision 17
+
+1. Verify the database, schema lineage, backup and role identities. Stop the
+   relay and fence every older writer. Retain the existing native signing
+   Secret and its recorded key binding.
+2. Use the migration identity to run the ordinary offline application migration.
+
+   ```sh
+   go run ./cmd/clipp-relay -command migrate -config /path/to/migration-config.json
+   ```
+
+3. Set the chart's `deployment.expectedSchema` to 17. Start only the new
+   binary with the same signing Secret and verify serving readiness.
+
+The additive migration preserves existing Login Grants and their usable refresh
+credentials, so apps can continue to use them after the upgrade. Reserve
+`reset-auth` for the initial cutover or deliberate signing-key replacement.
+See [Login Grant recovery version 1](../login-grant-recovery.md).
 
 ## Initial cutover
+
+Use the initial cutover for installations that have yet to complete the native
+OAuth modernization introduced in revision 16. The one-time credential reset
+requires app reauthorization and preserves Relay Accounts, administrator
+approval, Portal Sessions, Quota Plans, Recorded Relay Usage, Relay
+Configurations and Pairing.
 
 1. Verify the target database, schema lineage, backup and migration/serving role
    identities. Stop the relay and fence every older writer before applying a
@@ -34,8 +56,9 @@ Recorded Relay Usage, Relay Configurations or Pairing.
    generations.
 5. Grant the serving identity `SELECT` on `oauth_issuer_state` and the native
    table privileges in [database privileges](database-privileges.md). Set the
-   chart's expected schema to 16 and start only the new binary. Readiness is
-   withheld if the reset record is absent or the mounted key does not match it.
+   chart's `deployment.expectedSchema` to 17 for the current binary. Start only
+   that binary. Readiness is withheld if the reset record is absent or the
+   mounted key does not match it.
 6. Restart once with the same Secret and verify serving readiness. Existing
    accounts can authorize their apps again using their existing Portal
    Sessions.

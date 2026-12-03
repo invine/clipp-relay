@@ -260,4 +260,9 @@ existing private values. It does not add an environment or flag policy override.
 The cutoff is independent of blocked persistence: unresolved writes close all
 affected sessions at the deadline and temporarily deny admission until recovery.
 
-Current application cutovers require schema16 and the explicit native OAuth reset; follow [native OAuth cutover](native-oauth-cutover.md) and [offline accounting migration](accounting-migration.md). The schema10 and schema13 observations above describe their dated runs.
+The current application and chart require schema revision 17. An initialized
+revision 16 installation keeps its signing Secret and Login Grants through the
+offline migration. The explicit OAuth reset applies to the initial native OAuth
+cutover. Follow the [native OAuth cutover and upgrade procedures](native-oauth-cutover.md)
+and, for older prepaid databases, the [offline accounting migration](accounting-migration.md).
+The schema 10 and schema 13 observations above describe their dated runs.

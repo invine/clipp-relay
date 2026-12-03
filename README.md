@@ -91,11 +91,12 @@ an extension, or other application objects, or join an owning/DDL-capable role.
 Bootstrap and role provisioning are explicit operator steps; this binary never
 creates roles or databases.
 
+Validate the configuration, then stop the relay and fence every old writer
+before applying a schema migration.
+
 ```sh
 go run ./cmd/clipp-relay -command validate-config -config /path/to/config.json
-go run ./cmd/clipp-relay -command migrate -config /path/to/config.json
-go run ./cmd/clipp-relay -command reset-auth -config /path/to/migration-config.json
-go run ./cmd/clipp-relay -command serve -config /path/to/config.json
+go run ./cmd/clipp-relay -command migrate -config /path/to/migration-config.json
 ```
 
 `validate-config` checks strict JSON, runtime configuration rules, and static
@@ -106,16 +107,24 @@ acceptance only; it does not establish Secret availability, live schema
 compatibility, external reachability, or operational readiness. Migration,
 reset, and recovery continue to apply their own command-specific requirements.
 
-Provision one stable 32-byte OAuth signing Secret before migration. Fence every
-old writer, apply migrations, then run `reset-auth` with migration credentials
-and the mounted signing Secret before enabling serving. The reset removes old
-and native OAuth credentials, releases grant capacity, and records its key
-identity and audit outcome while preserving Relay Accounts, Portal Sessions,
-Quota Plans and usage. A retry with the same key is a no-op after a confirmed
-commit; a changed key makes `serve` fail closed until `reset-auth` completes.
-Startup never resets credentials.
+Provision one stable 32-byte OAuth signing Secret for the initial native OAuth
+cutover and initialize it with `reset-auth` after migration. Retain the current
+signing Secret when upgrading an initialized installation so its Login Grants
+remain usable. Reserve `reset-auth` for initial native OAuth initialization and
+intentional signing-key replacement. The reset removes old and native OAuth
+credentials, releases grant capacity, and records its key identity and audit
+outcome while preserving Relay Accounts, Portal Sessions, Quota Plans and usage.
+A retry with the same key is a no-op after a confirmed commit. A changed key
+makes `serve` fail closed until `reset-auth` completes. Startup never resets
+credentials. Follow the [native OAuth cutover and upgrade procedures](docs/operator/native-oauth-cutover.md).
 
-The two commands must use separate database username/password Secret files.
+Start only the new binary after migration and any required initialization.
+
+```sh
+go run ./cmd/clipp-relay -command serve -config /path/to/config.json
+```
+
+Migration and serving must use separate database username/password Secret files.
 The migration process reads only its database username, password and CA files;
 the other referenced Secret files need not be mounted in the migration Job.
 Serving checks the exact schema revision and every checksum; it never migrates.
