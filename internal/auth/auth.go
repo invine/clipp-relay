@@ -130,6 +130,7 @@ type Server struct {
 	commitAuthorization                func(context.Context, persistence.AuthorizationTransaction) error
 	commitRefresh                      func(context.Context, persistence.RefreshTransaction) error
 	nativeIssuer                       *issuer.Issuer
+	nativeRecoveryKey                  [32]byte
 	commitPortal                       func(context.Context, persistence.Transaction) error
 	commitDeletionAdmission            func(context.Context, persistence.DeletionTransaction) error
 	commitDeletionRepository           func(context.Context, persistence.DeletionTransaction) error
@@ -617,6 +618,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/callback", s.callback)
 	mux.HandleFunc("GET /oauth/authorize", s.authorize)
 	mux.HandleFunc("POST /oauth/authorize", s.confirmAuthorization)
+	mux.HandleFunc("GET /oauth/token", s.nativeRecoveryCapability)
 	mux.HandleFunc("POST /oauth/token", s.token)
 	mux.HandleFunc("POST /auth/logout", s.logout)
 	mux.HandleFunc("POST /auth/revoke", s.revokeOwner)
@@ -681,6 +683,9 @@ func (s *Server) EnableNativeOAuth(secret []byte) error {
 	if len(secret) != 32 {
 		return errors.New("native OAuth signing key must contain 32 bytes")
 	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte("clipp-login-grant-storage-root-v2"))
+	copy(s.nativeRecoveryKey[:], mac.Sum(nil))
 	s.nativeIssuer = issuer.NewProvider(secret, issuer.Redirects{
 		issuer.Electron:  "http://127.0.0.1/oauth/callback",
 		issuer.Android:   s.AndroidRedirect,

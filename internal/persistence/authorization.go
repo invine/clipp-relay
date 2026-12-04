@@ -24,17 +24,17 @@ type AccountAuthorization struct {
 // PortalSessionForConsent is the minimal browser-session projection required
 // to approve native-client consent.
 type PortalSessionForConsent struct {
-	AccountID, Subject string
-	Generation         int64
-	CSRFHash           []byte
+	AccountID, Subject, GrantID string
+	Generation                  int64
+	CSRFHash                    []byte
 }
 
 // AuthorizationCodeOwner is a preliminary identity observation. The caller
 // must acquire its logical identity guard and recheck account authority in the
 // transaction before issuing credentials.
 type AuthorizationCodeOwner struct {
-	AccountID, Subject string
-	Generation         int64
+	AccountID, Subject, GrantID string
+	Generation                  int64
 }
 
 // AuthorizationTransaction provides complete-operation persistence intent for
@@ -42,7 +42,7 @@ type AuthorizationCodeOwner struct {
 // transaction; no method commits independently.
 type AuthorizationTransaction interface {
 	Transaction
-	AuthorizationCodeOwner(context.Context, [32]byte) (AuthorizationCodeOwner, error)
+	AuthorizationCodeOwner(ctx context.Context, digest [32]byte, includeConsumed bool) (AuthorizationCodeOwner, error)
 	SubjectForAccount(context.Context, string) (string, error)
 	LockAccountAuthorization(context.Context, string) (AccountAuthorization, error)
 	LockPortalSessionForConsent(context.Context, [32]byte, uint64, string, int64) (PortalSessionForConsent, error)
@@ -58,6 +58,8 @@ type AuthorizationTransaction interface {
 	DeleteRelayAccessToken(context.Context, [32]byte) error
 	CurrentRefreshGeneration(context.Context, string) (int64, error)
 	StoreRefreshGeneration(context.Context, [32]byte, string, int64) error
+	LockLoginGrantRecovery(context.Context, string) (LoginGrantRecovery, error)
+	StoreLoginGrantRecovery(context.Context, string, LoginGrantRecovery) error
 }
 
 // AuthorizationOperation declares the persistence needed by native

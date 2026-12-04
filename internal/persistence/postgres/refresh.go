@@ -10,6 +10,11 @@ import (
 
 var _ persistence.RefreshTransaction = (*transaction)(nil)
 
+// loginGrantCurrentlyAuthorized assumes the candidate grant g and its account a.
+const loginGrantCurrentlyAuthorized = `g.terminated_at IS NULL AND g.idle_expires_at>clock_timestamp()
+    AND g.absolute_expires_at>clock_timestamp() AND a.status='Active'
+    AND NOT a.recovery_review_hold AND a.credential_generation=g.credential_generation`
+
 func (t *transaction) RefreshOwner(ctx context.Context, digest [32]byte) (persistence.RefreshOwner, error) {
 	var owner persistence.RefreshOwner
 	err := t.tx.QueryRow(ctx, `SELECT g.account_id::text,a.subject,g.id::text,g.credential_generation
@@ -28,8 +33,7 @@ func (t *transaction) RefreshOwner(ctx context.Context, digest [32]byte) (persis
 func (t *transaction) LoadRefreshCredential(ctx context.Context, digest [32]byte) (persistence.RefreshCredential, error) {
 	var c persistence.RefreshCredential
 	err := t.tx.QueryRow(ctx, `SELECT g.account_id::text,g.id::text,g.client_type,g.credential_generation,r.generation,
-		r.consumed_at IS NOT NULL,(g.terminated_at IS NULL AND g.idle_expires_at>clock_timestamp() AND g.absolute_expires_at>clock_timestamp()
-		AND a.status='Active' AND NOT a.recovery_review_hold AND a.credential_generation=g.credential_generation),g.idle_expires_at,g.absolute_expires_at
+		r.consumed_at IS NOT NULL,(`+loginGrantCurrentlyAuthorized+`),g.idle_expires_at,g.absolute_expires_at
 		FROM public.native_refresh_generations r JOIN public.native_login_grants g ON g.id=r.grant_id
 		JOIN public.accounts a ON a.id=g.account_id WHERE r.credential_digest=$1 FOR UPDATE OF r,g`, digest[:]).
 		Scan(&c.AccountID, &c.GrantID, &c.ClientType, &c.AccountGeneration, &c.Generation, &c.Consumed, &c.Active, &c.IdleExpiresAt, &c.AbsoluteExpiresAt)

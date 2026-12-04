@@ -252,7 +252,7 @@ func (s *Storage) CreateAccessTokenSession(ctx context.Context, signature string
 		// Login Grant. Only authorization-code redemption creates a grant.
 		expires := req.GetSession().GetExpiresAt(fosite.AccessToken)
 		if expires.IsZero() {
-			expires = time.Now().UTC().Add(15 * time.Minute)
+			expires = time.Now().UTC().Add(accessTokenLifespan)
 		}
 		return tx.StoreRelayAccessToken(ctx, digest, p.GrantID, expires)
 	}
@@ -270,7 +270,7 @@ func (s *Storage) CreateAccessTokenSession(ctx context.Context, signature string
 		}
 		expires := req.GetSession().GetExpiresAt(fosite.AccessToken)
 		if expires.IsZero() {
-			expires = time.Now().UTC().Add(15 * time.Minute)
+			expires = time.Now().UTC().Add(accessTokenLifespan)
 		}
 		return tx.StoreRelayAccessToken(ctx, digest, p.GrantID, expires)
 	}

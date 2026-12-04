@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,9 +45,18 @@ func TestCredentialRefusalsHaveIndependentSafeRequestDiagnostics(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("token status %d", w.Code)
 	}
+	recovery := nativeTokenPost(t, handler, url.Values{
+		"grant_type": {"clipp_recover_login_grant"}, "client_id": {"android"},
+		"recovery_exchange_id": {strings.Repeat("C", 42) + "A"},
+		"recovery_proof":       {strings.Repeat("P", 42) + "A"},
+		"unexpected":           {"SECRET_FORM_BODY_CANARY"},
+	})
+	if recovery.Code != http.StatusBadRequest {
+		t.Fatalf("recovery status %d", recovery.Code)
+	}
 	logger.Close()
 	rows := strings.TrimSpace(output.String())
-	for _, forbidden := range []string{"SECRET_", strings.Repeat("a", 32)} {
+	for _, forbidden := range []string{"SECRET_", strings.Repeat("a", 32), strings.Repeat("C", 42), strings.Repeat("P", 42)} {
 		if strings.Contains(rows, forbidden) {
 			t.Fatalf("leaked %s: %s", forbidden, rows)
 		}
@@ -66,7 +76,7 @@ func TestCredentialRefusalsHaveIndependentSafeRequestDiagnostics(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	if len(ids) != 3 || ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] {
+	if len(ids) != 4 || len(slices.Compact(slices.Sorted(slices.Values(ids)))) != len(ids) {
 		t.Fatalf("request ids: %v", ids)
 	}
 }
