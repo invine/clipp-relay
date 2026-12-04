@@ -268,9 +268,8 @@ The database connection always uses hostname and CA verification, with no
 plaintext fallback. Normal application logs omit credential values and stable
 identity labels.
 
-[Login Grant recovery version 1](docs/login-grant-recovery.md) documents the
-native client capability and exchange contract. Revision 17 is an additive
-migration. Keep the current native signing Secret and run `migrate` before
+[Login Grant recovery version 2](docs/login-grant-recovery.md) documents the
+native client capability and exchange contract. Revision 18 adds device-bound recovery and its deadline. Keep the current native signing Secret and run `migrate` before
 serving the new binary. An initialized revision 16 installation does not need
 another `reset-auth`.
 

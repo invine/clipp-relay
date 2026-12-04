@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/ecdh"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"time"
@@ -88,7 +90,7 @@ func (s *Server) nativeToken(w http.ResponseWriter, r *http.Request) {
 	recoverable := grant != recoveryGrantType &&
 		(r.PostForm.Has(recoveryExchangeField) || r.PostForm.Has(recoverySecretField))
 	if recoverable {
-		allowed[recoveryExchangeField], allowed[recoverySecretField] = true, true
+		allowed[recoveryExchangeField], allowed[recoverySecretField], allowed[recoveryDeviceKeyField] = true, true, true
 	}
 	for key, values := range r.PostForm {
 		if !allowed[key] || len(values) != 1 {
@@ -122,7 +124,22 @@ func (s *Server) nativeToken(w http.ResponseWriter, r *http.Request) {
 			s.nativeRecoverGrant(w, r, client, exchange, value)
 			return
 		}
-		prepared := prepareGrantRecovery(r.PostForm, exchange, value)
+		encodedKey := r.PostForm.Get(recoveryDeviceKeyField)
+		if len(encodedKey) != base64.RawURLEncoding.EncodedLen(65) {
+			s.oauthError(w, http.StatusBadRequest)
+			return
+		}
+		rawKey, err := base64.RawURLEncoding.Strict().DecodeString(encodedKey)
+		if err != nil {
+			s.oauthError(w, http.StatusBadRequest)
+			return
+		}
+		key, err := ecdh.P256().NewPublicKey(rawKey)
+		if err != nil {
+			s.oauthError(w, http.StatusBadRequest)
+			return
+		}
+		prepared := prepareGrantRecovery(r.PostForm, exchange, value, key)
 		attempt = &prepared
 	}
 	tokenField := "code"

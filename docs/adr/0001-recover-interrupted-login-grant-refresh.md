@@ -10,7 +10,7 @@ The relay can commit a single-use refresh before the client receives or durably 
 ## Scope
 
 - Enroll new grants during sign-in. Let an existing client with a usable refresh credential enroll its grant during an ordinary refresh. The first enrollment itself must tolerate a lost response on supporting clients and relays.
-- Bind recovery to the grant and interrupted exchange. Apply current account policy, expiry and revocation at every recovery. The proof grants no authority over another grant or over the portal. Keep unrelated grants unlinkable by this proof.
+- Bind recovery to the grant and interrupted exchange. Apply current account policy, expiry and revocation at every recovery. The recovery response must be encrypted to the installation key registered on the Login Grant. The recovery window closes 24 hours after the exchange commits and cannot be extended by recovery. The proof grants no authority over another grant or over the portal. Keep unrelated grants unlinkable by this proof.
 - Preserve the current single-use behavior for clients and relays using the legacy protocol. Advertise or negotiate support before relying on recovery. A client with an ambiguous outcome must use the agreed recovery operation before it considers presenting an old credential again.
 - Grant recovery changes the lost-response and bearer-only assumptions of the [managed relay service specification](../../.scratch/managed-relay-service/spec.md). Grant lifetimes and Device Identity semantics continue to follow that specification. An installation that permanently loses every usable credential and recovery secret needs interactive authorization.
 

@@ -33,11 +33,12 @@ func (t *transaction) LockLoginGrantRecovery(ctx context.Context, grantID string
 	err := t.tx.QueryRow(ctx, `SELECT g.client_type,
 		(`+loginGrantCurrentlyAuthorized+`),
 		g.recovery_secret_digest,g.recovery_exchange_id,g.recovery_source_digest,g.recovery_proof_digest,
-		g.recovery_sealed_tokens,g.recovery_access_expires_at
+		g.recovery_sealed_tokens,g.recovery_access_expires_at,g.recovery_device_key,
+		COALESCE(g.recovery_deadline>clock_timestamp(),false)
 		FROM public.native_login_grants g JOIN public.accounts a ON a.id=g.account_id
 		WHERE g.id=$1 FOR UPDATE OF g`, grantID).
 		Scan(&recovery.ClientType, &recovery.Active, &recovery.SecretDigest, &recovery.ExchangeID, &recovery.SourceDigest,
-			&recovery.ProofDigest, &recovery.SealedTokens, &expiry)
+			&recovery.ProofDigest, &recovery.SealedTokens, &expiry, &recovery.DeviceKey, &recovery.CanRecover)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return persistence.LoginGrantRecovery{}, persistence.ErrInvalidCredential
 	}
@@ -58,11 +59,14 @@ func (t *transaction) StoreLoginGrantRecovery(ctx context.Context, grantID strin
 	)
 	UPDATE public.native_login_grants g SET
 		recovery_secret_digest=$2,recovery_exchange_id=$3,recovery_source_digest=$4,recovery_proof_digest=$5,
-		recovery_sealed_tokens=$6,recovery_access_expires_at=$7
+		recovery_sealed_tokens=$6,recovery_access_expires_at=$7,recovery_device_key=$8,
+		recovery_deadline=CASE WHEN g.recovery_exchange_id=$3 THEN g.recovery_deadline
+		  ELSE clock_timestamp()+interval '24 hours' END
 		WHERE g.id IN (SELECT grant_id FROM receipt)
-		AND (g.recovery_secret_digest IS NULL OR g.recovery_secret_digest=$2)
+		AND (g.recovery_secret_digest IS NULL OR (g.recovery_secret_digest=$2 AND g.recovery_device_key=$8))
+		AND (g.recovery_exchange_id IS DISTINCT FROM $3 OR g.recovery_deadline>clock_timestamp())
 		AND EXISTS (SELECT 1 FROM public.accounts a WHERE a.id=g.account_id AND `+loginGrantCurrentlyAuthorized+`)`,
-		grantID, recovery.SecretDigest, recovery.ExchangeID, recovery.SourceDigest, recovery.ProofDigest, recovery.SealedTokens, recovery.AccessExpiresAt)
+		grantID, recovery.SecretDigest, recovery.ExchangeID, recovery.SourceDigest, recovery.ProofDigest, recovery.SealedTokens, recovery.AccessExpiresAt, recovery.DeviceKey)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "native_refresh_generations_recovery_exchange" {
 		return persistence.ErrInvalidCredential

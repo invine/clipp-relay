@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"errors"
@@ -160,7 +161,7 @@ func (s *Server) nativeRefreshToken(w http.ResponseWriter, r *http.Request, clie
 		return
 	}
 	if attempt != nil {
-		if err = storeRecoverableResult(op.Context(), tx, owner.GrantID, *attempt, request, response); err != nil {
+		if err = s.storeRecoverableResult(op.Context(), tx, owner.GrantID, *attempt, request, response); err != nil {
 			s.recoveryPersistenceError(w, err)
 			return
 		}
@@ -215,6 +216,10 @@ func (s *Server) checkRecoveryRefresh(w http.ResponseWriter, ctx context.Context
 		return false
 	}
 	ownsGrant := hmac.Equal(recovery.SecretDigest, attempt.secretDigest[:])
+	if ownsGrant && !bytes.Equal(recovery.DeviceKey, attempt.deviceKey) {
+		s.oauthError(w, http.StatusUnauthorized)
+		return false
+	}
 	if credential.Consumed {
 		if !ownsGrant {
 			return true

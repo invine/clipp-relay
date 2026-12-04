@@ -51,7 +51,8 @@ type RefreshWork interface {
 // sealed recovery result retained for a Login Grant.
 type LoginGrantRecovery struct {
 	ClientType                                                        string
-	Active                                                            bool
+	Active, CanRecover                                                bool
+	DeviceKey                                                         []byte
 	SecretDigest, ExchangeID, SourceDigest, ProofDigest, SealedTokens []byte
 	AccessExpiresAt                                                   time.Time
 }

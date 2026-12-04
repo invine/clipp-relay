@@ -1,6 +1,6 @@
 deployment:
   phase: stopped
-  expectedSchema: 17
+  expectedSchema: 18
   runId: ""
 image:
   repository: ""

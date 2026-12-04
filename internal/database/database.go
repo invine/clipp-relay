@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const ExpectedRevision = 17
+const ExpectedRevision = 18
 
 type migration struct {
 	revision int
@@ -378,7 +378,35 @@ CREATE TRIGGER clear_native_login_grant_recovery
  BEFORE UPDATE OF current_refresh_generation, terminated_at ON public.native_login_grants
  FOR EACH ROW WHEN (OLD.current_refresh_generation IS DISTINCT FROM NEW.current_refresh_generation
                     OR OLD.terminated_at IS DISTINCT FROM NEW.terminated_at)
- EXECUTE FUNCTION public.clear_native_login_grant_recovery();`}}
+ EXECUTE FUNCTION public.clear_native_login_grant_recovery();`}, {18, `
+ALTER TABLE public.native_login_grants
+ ADD COLUMN recovery_device_key bytea CHECK (octet_length(recovery_device_key)=65),
+ ADD COLUMN recovery_deadline timestamptz;
+-- Retire pre-binding recovery receipts without touching Login Grants or tokens.
+UPDATE public.native_login_grants SET recovery_secret_digest=NULL, recovery_exchange_id=NULL,
+ recovery_source_digest=NULL, recovery_proof_digest=NULL, recovery_sealed_tokens=NULL, recovery_access_expires_at=NULL
+ WHERE recovery_secret_digest IS NOT NULL;
+ALTER TABLE public.native_login_grants ADD CONSTRAINT native_login_grants_device_recovery CHECK (
+ (recovery_secret_digest IS NULL) = (recovery_device_key IS NULL)
+ AND (recovery_sealed_tokens IS NULL) = (recovery_deadline IS NULL)
+ AND (recovery_deadline IS NULL OR recovery_device_key IS NOT NULL)
+);
+CREATE OR REPLACE FUNCTION public.clear_native_login_grant_recovery() RETURNS trigger
+LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+ IF NEW.terminated_at IS NOT NULL THEN
+  NEW.recovery_secret_digest := NULL;
+  NEW.recovery_device_key := NULL;
+ END IF;
+ NEW.recovery_exchange_id := NULL;
+ NEW.recovery_source_digest := NULL;
+ NEW.recovery_proof_digest := NULL;
+ NEW.recovery_sealed_tokens := NULL;
+ NEW.recovery_access_expires_at := NULL;
+ NEW.recovery_deadline := NULL;
+ RETURN NEW;
+END;
+$$;`}}
 
 func checksum(sql string) string {
 	sum := sha256.Sum256([]byte(sql))

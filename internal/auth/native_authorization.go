@@ -138,7 +138,7 @@ func (s *Server) nativeAuthorizationCodeToken(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if attempt != nil {
-		if err = storeRecoverableResult(op.Context(), tx, owner.GrantID, *attempt, accessRequest, response); err != nil {
+		if err = s.storeRecoverableResult(op.Context(), tx, owner.GrantID, *attempt, accessRequest, response); err != nil {
 			s.recoveryPersistenceError(w, err)
 			return
 		}

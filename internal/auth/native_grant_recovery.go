@@ -24,7 +24,7 @@ func (s *Server) nativeRecoveryCapability(w http.ResponseWriter, r *http.Request
 		s.oauthError(w, http.StatusServiceUnavailable)
 		return
 	}
-	writeRecoveryResponse(w, http.StatusOK, map[string]int{"login_grant_recovery": 1})
+	writeRecoveryResponse(w, http.StatusOK, map[string]int{"login_grant_recovery": 2})
 }
 
 func writeRecoveryResponse(w http.ResponseWriter, status int, body any) {
@@ -40,25 +40,25 @@ func recoveryRequired(w http.ResponseWriter) {
 }
 
 func recoveryAttemptMatches(recovery persistence.LoginGrantRecovery, attempt grantRecoveryAttempt) bool {
-	return recovery.Active && bytes.Equal(recovery.ExchangeID, attempt.exchange[:]) &&
+	return recovery.Active && recovery.CanRecover && bytes.Equal(recovery.ExchangeID, attempt.exchange[:]) &&
 		hmac.Equal(recovery.SecretDigest, attempt.secretDigest[:]) &&
 		hmac.Equal(recovery.SourceDigest, attempt.sourceDigest[:])
 }
 
-func storeRecoverableResult(ctx context.Context, tx persistence.AuthorizationTransaction, grantID string, attempt grantRecoveryAttempt, request fosite.AccessRequester, response fosite.AccessResponder) error {
+func (s *Server) storeRecoverableResult(ctx context.Context, tx persistence.AuthorizationTransaction, grantID string, attempt grantRecoveryAttempt, request fosite.AccessRequester, response fosite.AccessResponder) error {
 	refresh, _ := response.GetExtra("refresh_token").(string)
 	tokens := recoveryTokens{Access: response.GetAccessToken(), Refresh: refresh}
 	expiry := request.GetSession().GetExpiresAt(fosite.AccessToken)
 	if tokens.Access == "" || tokens.Refresh == "" || expiry.IsZero() {
 		return errors.New("native token response is incomplete")
 	}
-	sealed, err := sealRecoveryTokens(attempt.exchange, attempt.proof, tokens)
+	sealed, err := sealRecoveryTokens(s.nativeRecoveryKey, attempt.exchange, attempt.proof, tokens)
 	if err != nil {
 		return err
 	}
 	proofDigest := sha256.Sum256(attempt.proof[:])
 	return tx.StoreLoginGrantRecovery(ctx, grantID, persistence.LoginGrantRecovery{
-		SecretDigest: attempt.secretDigest[:], SourceDigest: attempt.sourceDigest[:],
+		SecretDigest: attempt.secretDigest[:], SourceDigest: attempt.sourceDigest[:], DeviceKey: attempt.deviceKey,
 		ExchangeID: attempt.exchange[:], ProofDigest: proofDigest[:], SealedTokens: sealed, AccessExpiresAt: expiry,
 	})
 }
@@ -135,12 +135,12 @@ func (s *Server) nativeRecoverGrant(w http.ResponseWriter, r *http.Request, clie
 		s.recoveryPersistenceError(w, err)
 		return
 	}
-	if !recovery.Active || recovery.ClientType != string(client) ||
+	if !recovery.Active || !recovery.CanRecover || recovery.ClientType != string(client) ||
 		!bytes.Equal(recovery.ExchangeID, exchange[:]) || !hmac.Equal(recovery.ProofDigest, proofDigest[:]) {
 		s.oauthError(w, http.StatusUnauthorized)
 		return
 	}
-	tokens, err := openRecoveryTokens(exchange, proof, recovery.SealedTokens)
+	tokens, err := openRecoveryTokens(s.nativeRecoveryKey, exchange, proof, recovery.SealedTokens)
 	if err != nil {
 		s.oauthError(w, http.StatusServiceUnavailable)
 		return
@@ -151,7 +151,7 @@ func (s *Server) nativeRecoverGrant(w http.ResponseWriter, r *http.Request, clie
 			s.recoveryPersistenceError(w, err)
 			return
 		}
-		recovery.SealedTokens, err = sealRecoveryTokens(exchange, proof, tokens)
+		recovery.SealedTokens, err = sealRecoveryTokens(s.nativeRecoveryKey, exchange, proof, tokens)
 		if err != nil {
 			s.oauthError(w, http.StatusServiceUnavailable)
 			return
@@ -161,14 +161,17 @@ func (s *Server) nativeRecoverGrant(w http.ResponseWriter, r *http.Request, clie
 			return
 		}
 	}
+	result, err := encryptDeviceRecovery(exchange, recovery.DeviceKey, deviceRecoveryTokens{
+		recoveryTokens: tokens, TokenType: "Bearer", ExpiresIn: max(0, int64(time.Until(recovery.AccessExpiresAt)/time.Second)),
+	})
+	if err != nil {
+		s.oauthError(w, http.StatusServiceUnavailable)
+		return
+	}
 	if err = s.commitRefreshTx(ctx, tx); err != nil {
 		markDiagnostic(r, "uncertain", "commit_unconfirmed")
 		s.oauthError(w, http.StatusServiceUnavailable)
 		return
 	}
-	writeRecoveryResponse(w, http.StatusOK, struct {
-		recoveryTokens
-		TokenType string `json:"token_type"`
-		ExpiresIn int64  `json:"expires_in"`
-	}{tokens, "Bearer", max(0, int64(time.Until(recovery.AccessExpiresAt)/time.Second))})
+	writeRecoveryResponse(w, http.StatusOK, result)
 }

@@ -3,15 +3,21 @@ package auth_test
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"clipp-relay/internal/persistence"
 )
@@ -22,7 +28,7 @@ func TestNativeLoginGrantRecoveryCapability(t *testing.T) {
 	_, _, _, _, _, handler := activeNativeFixture(t)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/oauth/token", nil))
-	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"login_grant_recovery":1}` || response.Header().Get("Cache-Control") != "no-store" {
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"login_grant_recovery":2}` || response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("recovery capability returned HTTP %d, cache-control %q", response.Code, response.Header().Get("Cache-Control"))
 	}
 }
@@ -45,6 +51,7 @@ func TestNativeLoginGrantRecoversCommittedFirstRefreshAfterRestart(t *testing.T)
 	redeem := url.Values{
 		"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {predecessor},
 		"recovery_exchange_id": {exchange}, "recovery_secret": {base64.RawURLEncoding.EncodeToString(secret)},
+		"recovery_device_key": {testRecoveryPublicKey(secret)},
 	}
 	recover := recoveryForm(client, exchange, secret)
 	assertRecoveryStatus(t, nativeTokenPost(t, handler, recover), http.StatusNotFound, "exchange_not_found")
@@ -58,7 +65,7 @@ func TestNativeLoginGrantRecoversCommittedFirstRefreshAfterRestart(t *testing.T)
 	restarted := newTestServer(t, db.Pool, c, material, provider.endpoints())
 	handler = restarted.NativeHandlerForTest(bytes.Repeat([]byte{0x73}, 32))
 	for range 2 {
-		recoveredAccess, recoveredRefresh := decodeNativeTokens(t, nativeTokenPost(t, handler, recover))
+		recoveredAccess, recoveredRefresh := decodeDeviceRecovery(t, nativeTokenPost(t, handler, recover), exchange, secret)
 		if recoveredRefresh != successor || recoveredRefresh == predecessor {
 			t.Fatal("recovery returned a different refresh successor")
 		}
@@ -78,7 +85,7 @@ func recoveryMaterial() ([]byte, string) {
 
 func recoveryForm(client, exchange string, secret []byte) url.Values {
 	proof := hmac.New(sha256.New, secret)
-	_, _ = proof.Write([]byte("clipp-login-grant-recovery-v1:" + exchange))
+	_, _ = proof.Write([]byte("clipp-login-grant-recovery-v2:" + exchange))
 	return url.Values{
 		"grant_type": {"clipp_recover_login_grant"}, "client_id": {client},
 		"recovery_exchange_id": {exchange}, "recovery_proof": {base64.RawURLEncoding.EncodeToString(proof.Sum(nil))},
@@ -95,6 +102,7 @@ func TestNativeLoginGrantRecoversUnacknowledgedEnrollment(t *testing.T) {
 		"grant_type": {"authorization_code"}, "client_id": {client}, "code": {code},
 		"redirect_uri": {c.PublicClients.AndroidRedirect}, "code_verifier": {verifier},
 		"recovery_exchange_id": {exchange}, "recovery_secret": {base64.RawURLEncoding.EncodeToString(secret)},
+		"recovery_device_key": {testRecoveryPublicKey(secret)},
 	}
 	recover := recoveryForm(client, exchange, secret)
 
@@ -117,7 +125,7 @@ func TestNativeLoginGrantRecoversUnacknowledgedEnrollment(t *testing.T) {
 	s.SetCredentialCommitHookForTest(commitWithoutAcknowledgment)
 	assertRecoveryStatus(t, nativeTokenPost(t, handler, recover), http.StatusServiceUnavailable, "invalid_grant")
 	s.SetCredentialCommitHookForTest(nil)
-	access, _ := decodeNativeTokens(t, nativeTokenPost(t, handler, recover))
+	access, _ := decodeDeviceRecovery(t, nativeTokenPost(t, handler, recover), exchange, secret)
 	if _, err := s.AuthenticateRelay(context.Background(), access); err != nil {
 		t.Fatalf("recovered enrollment access refused: %v", err)
 	}
@@ -135,6 +143,7 @@ func TestNativeLoginGrantRecoveryRejectsUnprovenRequestsAndPreservesLegacyReplay
 			"grant_type": {"authorization_code"}, "client_id": {client}, "code": {code},
 			"redirect_uri": {c.PublicClients.AndroidRedirect}, "code_verifier": {verifier},
 			"recovery_exchange_id": {exchange}, "recovery_secret": {base64.RawURLEncoding.EncodeToString(secret)},
+			"recovery_device_key": {testRecoveryPublicKey(secret)},
 		}))
 		return secret, exchange, refresh
 	}
@@ -142,14 +151,24 @@ func TestNativeLoginGrantRecoveryRejectsUnprovenRequestsAndPreservesLegacyReplay
 	otherSecret, otherExchange, _ := signIn("native-recovery-proof-grant-two")
 	_, exchange := recoveryMaterial()
 	initial := refreshRecoveryForm(client, predecessor, exchange, secret)
+	wrongDevice := refreshRecoveryForm(client, predecessor, exchange, secret)
+	wrongDevice.Set("recovery_device_key", testRecoveryPublicKey(otherSecret))
+	assertRecoveryStatus(t, nativeTokenPost(t, handler, wrongDevice), http.StatusUnauthorized, "invalid_grant")
 	access, successor := decodeNativeTokens(t, nativeTokenPost(t, handler, initial))
+	intercepted := nativeTokenPost(t, handler, recoveryForm(client, exchange, secret))
+	if strings.Contains(intercepted.Body.String(), successor) || strings.Contains(intercepted.Body.String(), access) {
+		t.Fatal("replayed proof exposed plaintext credentials")
+	}
+	if _, err := openTestRecoveryEnvelope(intercepted, exchange, otherSecret); err == nil {
+		t.Fatal("a different device opened a captured proof's recovery response")
+	}
 	assertRecoveryStatus(t, nativeTokenPost(t, handler, recoveryForm(client, enrollExchange, secret)), http.StatusUnauthorized, "invalid_grant")
 	assertRecoveryStatus(t, nativeTokenPost(t, handler, recoveryForm(client, exchange, otherSecret)), http.StatusUnauthorized, "invalid_grant")
 	assertRecoveryStatus(t, nativeTokenPost(t, handler, recoveryForm("extension", exchange, secret)), http.StatusUnauthorized, "invalid_grant")
 	crossExchange := recoveryForm(client, otherExchange, otherSecret)
 	crossExchange.Set("recovery_exchange_id", exchange)
 	assertRecoveryStatus(t, nativeTokenPost(t, handler, crossExchange), http.StatusUnauthorized, "invalid_grant")
-	if _, recovered := decodeNativeTokens(t, nativeTokenPost(t, handler, recoveryForm(client, exchange, secret))); recovered != successor {
+	if _, recovered := decodeDeviceRecovery(t, nativeTokenPost(t, handler, recoveryForm(client, exchange, secret)), exchange, secret); recovered != successor {
 		t.Fatal("refused recoveries changed the successor")
 	}
 	// Legacy clients continue to rotate the current credential normally. A
@@ -167,11 +186,12 @@ func TestNativeLoginGrantRecoveryRejectsUnprovenRequestsAndPreservesLegacyReplay
 		}
 	}
 	assertRecoveryStatus(t, nativeTokenPost(t, handler, recoveryForm(client, exchange, secret)), http.StatusUnauthorized, "invalid_grant")
-	decodeNativeTokens(t, nativeTokenPost(t, handler, recoveryForm(client, otherExchange, otherSecret)))
+	decodeDeviceRecovery(t, nativeTokenPost(t, handler, recoveryForm(client, otherExchange, otherSecret)), otherExchange, otherSecret)
 }
 
 func TestNativeLoginGrantRecoveryAppliesCurrentGrantPolicy(t *testing.T) {
 	for name, mutation := range map[string]string{
+		"recovery deadline": "UPDATE public.native_login_grants SET recovery_deadline=clock_timestamp() WHERE id=$1",
 		"idle expiry":       "UPDATE public.native_login_grants SET idle_expires_at=clock_timestamp() WHERE id=$1",
 		"absolute expiry":   "UPDATE public.native_login_grants SET absolute_expires_at=clock_timestamp() WHERE id=$1",
 		"grant revocation":  "UPDATE public.native_login_grants SET terminated_at=clock_timestamp() WHERE id=$1",
@@ -188,6 +208,7 @@ func TestNativeLoginGrantRecoveryAppliesCurrentGrantPolicy(t *testing.T) {
 				"grant_type": {"authorization_code"}, "client_id": {client}, "code": {code},
 				"redirect_uri": {c.PublicClients.AndroidRedirect}, "code_verifier": {verifier},
 				"recovery_exchange_id": {exchange}, "recovery_secret": {base64.RawURLEncoding.EncodeToString(secret)},
+				"recovery_device_key": {testRecoveryPublicKey(secret)},
 			}))
 			ctx := context.Background()
 			original, err := s.AuthenticateRelay(ctx, access)
@@ -201,7 +222,7 @@ func TestNativeLoginGrantRecoveryAppliesCurrentGrantPolicy(t *testing.T) {
 			if name == "grant revocation" {
 				var cleared bool
 				if err := db.Pool.QueryRow(ctx, `SELECT recovery_sealed_tokens IS NULL AND recovery_secret_digest IS NULL
-					AND recovery_proof_digest IS NULL FROM public.native_login_grants WHERE id=$1`, original.GrantID).Scan(&cleared); err != nil || !cleared {
+					AND recovery_proof_digest IS NULL AND recovery_device_key IS NULL AND recovery_deadline IS NULL FROM public.native_login_grants WHERE id=$1`, original.GrantID).Scan(&cleared); err != nil || !cleared {
 					t.Fatalf("revoked grant retained recoverable material: %v", err)
 				}
 			}
@@ -244,16 +265,27 @@ func TestNativeLoginGrantRecoverySerializesConcurrentRequestsAndRenewsExpiredAcc
 	if err != nil {
 		t.Fatal(err)
 	}
+	var deadline time.Time
+	if err = db.Pool.QueryRow(ctx, "SELECT recovery_deadline FROM public.native_login_grants WHERE id=$1", original.GrantID).Scan(&deadline); err != nil {
+		t.Fatal(err)
+	}
+	if remaining := time.Until(deadline); remaining < 23*time.Hour || remaining > 24*time.Hour {
+		t.Fatalf("unexpected recovery deadline: %v", remaining)
+	}
 	// Set both access expiration observations into the past without waiting
 	// 15 minutes. The original refresh generation and deadlines stay live.
 	if _, err = db.Pool.Exec(ctx, "UPDATE public.native_login_grants SET recovery_access_expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1", original.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	results = requestBoth(recoveryForm(client, exchange, secret))
-	renewedAccess, recovered := decodeNativeTokens(t, results[0])
-	repeatedAccess, repeated := decodeNativeTokens(t, results[1])
+	renewedAccess, recovered := decodeDeviceRecovery(t, results[0], exchange, secret)
+	repeatedAccess, repeated := decodeDeviceRecovery(t, results[1], exchange, secret)
 	if previousAccess == renewedAccess || renewedAccess != repeatedAccess || successor != recovered || successor != repeated {
 		t.Fatal("overlapping recoveries did not return one fresh access token with the original successor")
+	}
+	var after time.Time
+	if err = db.Pool.QueryRow(ctx, "SELECT recovery_deadline FROM public.native_login_grants WHERE id=$1", original.GrantID).Scan(&after); err != nil || !after.Equal(deadline) {
+		t.Fatalf("access renewal changed the recovery deadline: %v", err)
 	}
 	current, err := other.AuthenticateRelay(ctx, renewedAccess)
 	if err != nil || current.GrantID != original.GrantID {
@@ -279,5 +311,78 @@ func refreshRecoveryForm(client, token, exchange string, secret []byte) url.Valu
 	return url.Values{
 		"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {token},
 		"recovery_exchange_id": {exchange}, "recovery_secret": {base64.RawURLEncoding.EncodeToString(secret)},
+		"recovery_device_key": {testRecoveryPublicKey(secret)},
 	}
+}
+
+// Deterministic key fixtures keep the test forms small. Production keys are
+// generated independently from the recovery secret and only the public key travels.
+func testRecoveryPrivateKey(secret []byte) *ecdh.PrivateKey {
+	raw := sha256.Sum256(append([]byte("test-recovery-device:"), secret...))
+	key, err := ecdh.P256().NewPrivateKey(raw[:])
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
+
+func testRecoveryPublicKey(secret []byte) string {
+	return base64.RawURLEncoding.EncodeToString(testRecoveryPrivateKey(secret).PublicKey().Bytes())
+}
+
+func openTestRecoveryEnvelope(response *httptest.ResponseRecorder, exchange string, secret []byte) ([]byte, error) {
+	var result struct {
+		PublicKey string `json:"recovery_public_key"`
+		Sealed    string `json:"recovery_sealed_response"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		return nil, err
+	}
+	rawPublic, err := base64.RawURLEncoding.DecodeString(result.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := ecdh.P256().NewPublicKey(rawPublic)
+	if err != nil {
+		return nil, err
+	}
+	shared, err := testRecoveryPrivateKey(secret).ECDH(pub)
+	if err != nil {
+		return nil, err
+	}
+	exchangeBytes, err := base64.RawURLEncoding.DecodeString(exchange)
+	if err != nil {
+		return nil, err
+	}
+	key, err := hkdf.Key(sha256.New, shared, exchangeBytes, "clipp-login-grant-device-response-v2", 32)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(result.Sealed)
+	if err != nil {
+		return nil, err
+	}
+	return gcm.Open(nil, nil, sealed, exchangeBytes)
+}
+
+func decodeDeviceRecovery(t *testing.T, response *httptest.ResponseRecorder, exchange string, secret []byte) (string, string) {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("device recovery returned HTTP %d", response.Code)
+	}
+	body, err := openTestRecoveryEnvelope(response, exchange, secret)
+	if err != nil {
+		t.Fatalf("could not decrypt recovery: %v", err)
+	}
+	decoded := httptest.NewRecorder()
+	_, _ = decoded.Write(body)
+	return decodeNativeTokens(t, decoded)
 }

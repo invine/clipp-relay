@@ -321,6 +321,19 @@ INSERT INTO public.audit_events(id,occurred_at,event,account_id) VALUES('3333333
 		VALUES(decode(repeat('bb',32),'hex'),'66666666-6666-4666-8666-666666666666',1,clock_timestamp())`); e != nil {
 		t.Fatal(e)
 	}
+	// Simulate a version 1 receipt before exercising the revision 18 upgrade.
+	if e = migrate(ctx, p, migrations[:17]); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.Exec(ctx, `UPDATE public.native_refresh_generations SET recovery_exchange_id=decode(repeat('cc',32),'hex')
+		WHERE grant_id='66666666-6666-4666-8666-666666666666' AND generation=1;
+		UPDATE public.native_login_grants SET recovery_secret_digest=decode(repeat('dd',32),'hex'),
+		recovery_exchange_id=decode(repeat('cc',32),'hex'),recovery_source_digest=decode(repeat('ee',32),'hex'),
+		recovery_proof_digest=decode(repeat('ff',32),'hex'),recovery_sealed_tokens=decode(repeat('ab',64),'hex'),
+		recovery_access_expires_at=clock_timestamp()+interval '15 minutes'
+		WHERE id='66666666-6666-4666-8666-666666666666'`); e != nil {
+		t.Fatal(e)
+	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for i := 0; i < 2; i++ {
@@ -362,7 +375,10 @@ INSERT INTO public.audit_events(id,occurred_at,event,account_id) VALUES('3333333
 	if e = p.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.oauth_issuer_state WHERE key_id=decode(repeat('aa',32),'hex'))
 		 AND EXISTS (SELECT 1 FROM public.native_login_grants g JOIN public.native_refresh_generations f ON f.grant_id=g.id
 		  WHERE g.id='66666666-6666-4666-8666-666666666666' AND g.terminated_at IS NULL AND g.recovery_secret_digest IS NULL
-		  AND g.current_refresh_generation=f.generation AND f.consumed_at IS NULL AND f.recovery_exchange_id IS NULL
+		  AND g.recovery_device_key IS NULL AND g.recovery_deadline IS NULL
+		  AND g.recovery_sealed_tokens IS NULL AND g.recovery_proof_digest IS NULL
+		  AND g.current_refresh_generation=f.generation AND f.consumed_at IS NULL
+		  AND f.recovery_exchange_id=decode(repeat('cc',32),'hex')
 		  AND f.credential_digest=decode(repeat('bb',32),'hex'))`).Scan(&preserved); e != nil || !preserved {
 		t.Fatalf("additive recovery migration changed the initialized issuer or usable grant: %v, preserved=%v", e, preserved)
 	}

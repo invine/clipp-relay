@@ -130,6 +130,7 @@ type Server struct {
 	commitAuthorization                func(context.Context, persistence.AuthorizationTransaction) error
 	commitRefresh                      func(context.Context, persistence.RefreshTransaction) error
 	nativeIssuer                       *issuer.Issuer
+	nativeRecoveryKey                  [32]byte
 	commitPortal                       func(context.Context, persistence.Transaction) error
 	commitDeletionAdmission            func(context.Context, persistence.DeletionTransaction) error
 	commitDeletionRepository           func(context.Context, persistence.DeletionTransaction) error
@@ -682,6 +683,9 @@ func (s *Server) EnableNativeOAuth(secret []byte) error {
 	if len(secret) != 32 {
 		return errors.New("native OAuth signing key must contain 32 bytes")
 	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte("clipp-login-grant-storage-root-v2"))
+	copy(s.nativeRecoveryKey[:], mac.Sum(nil))
 	s.nativeIssuer = issuer.NewProvider(secret, issuer.Redirects{
 		issuer.Electron:  "http://127.0.0.1/oauth/callback",
 		issuer.Android:   s.AndroidRedirect,

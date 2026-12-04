@@ -76,7 +76,7 @@ logical deletion. Current-week registration imports the retained total once into
 a fresh Pending UUID with sequence zero and no invented receipt. Prior-week usage
 never moves into a new window. Ordinary current-time retention remains in force.
 
-The `recover` command requires application schema revision 17 and matching
+The `recover` command requires application schema revision 18 and matching
 migration checksums. For an older prepaid test database, first follow the
 [offline accounting cutover](accounting-migration.md).
 

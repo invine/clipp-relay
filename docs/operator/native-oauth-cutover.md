@@ -2,7 +2,7 @@
 
 Use these procedures only against an explicitly approved installation.
 
-## Upgrade an initialized revision 16 installation to revision 17
+## Upgrade an initialized revision 16 or 17 installation to revision 18
 
 1. Verify the database, schema lineage, backup and role identities. Stop the
    relay and fence every older writer. Retain the existing native signing
@@ -13,13 +13,16 @@ Use these procedures only against an explicitly approved installation.
    go run ./cmd/clipp-relay -command migrate -config /path/to/migration-config.json
    ```
 
-3. Set the chart's `deployment.expectedSchema` to 17. Start only the new
+3. Set the chart's `deployment.expectedSchema` to 18. Start only the new
    binary with the same signing Secret and verify serving readiness.
 
-The additive migration preserves existing Login Grants and their usable refresh
+The migrations preserve existing Login Grants and their usable refresh
 credentials, so apps can continue to use them after the upgrade. Reserve
 `reset-auth` for the initial cutover or deliberate signing-key replacement.
-See [Login Grant recovery version 1](../login-grant-recovery.md).
+Revision 18 retires version 1 recovery receipts. Clients with a saved current
+credential can enroll their grant on the next refresh. Clients with only an
+interrupted version 1 exchange may need to sign in again.
+See [Login Grant recovery version 2](../login-grant-recovery.md).
 
 ## Initial cutover
 
@@ -56,7 +59,7 @@ Configurations and Pairing.
    generations.
 5. Grant the serving identity `SELECT` on `oauth_issuer_state` and the native
    table privileges in [database privileges](database-privileges.md). Set the
-   chart's `deployment.expectedSchema` to 17 for the current binary. Start only
+   chart's `deployment.expectedSchema` to 18 for the current binary. Start only
    that binary. Readiness is withheld if the reset record is absent or the
    mounted key does not match it.
 6. Restart once with the same Secret and verify serving readiness. Existing
